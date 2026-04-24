@@ -1,36 +1,110 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Asset Forge
 
-## Getting Started
+Type a prompt, get a 3D asset. Asset Forge chains two hosted AI models to turn text into a previewable, downloadable GLB mesh:
 
-First, run the development server:
-
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+```
+"low-poly medieval tavern"
+        │
+        ▼   ERNIE-Image Turbo  (Baidu, text → image, ~15s)
+   [generated image]
+        │
+        ▼   Hunyuan3D v2       (Tencent, image → GLB, ~60s)
+   [GLB mesh] → <model-viewer> preview + download
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Built with Next.js 14 (App Router), TypeScript, Tailwind, and the `@fal-ai/client` SDK. One deployment, one API key.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+---
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Setup
 
-## Learn More
+Requires Node 20+.
 
-To learn more about Next.js, take a look at the following resources:
+```bash
+# 1. Install
+npm install
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+# 2. Add your fal.ai API key
+cp .env.example .env.local
+# edit .env.local and set FAL_KEY=...
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+# 3. Run
+npm run dev
+```
 
-## Deploy on Vercel
+Get a fal.ai key at <https://fal.ai/dashboard/keys>. New accounts get free credits.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+Open <http://localhost:3000>, type a prompt, hit **Generate**.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+---
+
+## How it works
+
+- `POST /api/generate` opens a Server-Sent Events stream. It runs the image step, emits the image URL, then runs the 3D step, emits the GLB URL. The client hook (`useGenerate`) parses each frame and updates the UI in place.
+- `POST /api/generate-image` and `POST /api/generate-3d` exist as standalone endpoints if you want to test one stage in isolation (e.g. with `curl`).
+- History is stored in `localStorage` — last 10 generations, clickable thumbnails.
+
+### Project layout
+
+```
+src/
+  app/
+    api/
+      generate/route.ts        # SSE orchestrator
+      generate-image/route.ts  # text → image URL
+      generate-3d/route.ts     # image URL → GLB URL
+    page.tsx                   # single-page UI
+    layout.tsx
+    globals.css
+  components/                  # UI primitives
+  hooks/
+    useGenerate.ts             # SSE client
+    useHistory.ts              # localStorage
+  lib/
+    fal.ts                     # server-side fal.ai wrapper
+    types.ts                   # shared event contract
+```
+
+---
+
+## Cost per generation
+
+Using the defaults (fal.ai, ernie-image turbo + hunyuan3d/v2 **white mesh**):
+
+| Step | Model | Price |
+| --- | --- | --- |
+| Text → image | `fal-ai/ernie-image/turbo` | ~$0.02 |
+| Image → 3D (white) | `fal-ai/hunyuan3d/v2` | $0.16 |
+| **Total** | | **~$0.18** |
+
+End-to-end latency: ~45–90s.
+
+### Switching to textured meshes
+
+Edit `src/lib/fal.ts` and flip `textured_mesh: false` → `true`. fal.ai charges $0.48 per textured generation (3× the white-mesh price).
+
+### Switching to a different 3D model
+
+Override with env vars in `.env.local`:
+
+```bash
+FAL_3D_MODEL=fal-ai/hunyuan3d-v3/image-to-3d
+```
+
+Hunyuan3D v3 has a "LowPoly" mode that matches stylized prompts well. Pricing differs — check <https://fal.ai/models>.
+
+---
+
+## Opening in Blender
+
+1. Click **Download GLB**.
+2. In Blender: **File → Import → glTF 2.0 (.glb/.gltf)**.
+3. Select the downloaded file. The mesh lands at the origin.
+
+---
+
+## Rules of the road
+
+- No auth. No database. Local dev only.
+- History is per-browser (`localStorage`). Clearing site data wipes it.
+- The `FAL_KEY` is **server-side only** — it never ships to the browser.
